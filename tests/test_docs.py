@@ -25,7 +25,7 @@ import qingci_plugin_sdk as sdk
 
 _ROOT = Path(__file__).resolve().parent.parent
 README = _ROOT / "README.md"
-DOC_FILES = [README, *sorted((_ROOT / "docs").glob("*.md"))]
+DOC_FILES = [README, *sorted((_ROOT / "docs").rglob("*.md"))]
 
 _PY_BLOCK = re.compile(r"```python\n(.*?)```", re.DOTALL)
 

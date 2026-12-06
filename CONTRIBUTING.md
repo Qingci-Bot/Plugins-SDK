@@ -1,8 +1,8 @@
 # 贡献指南
 
 > 本仓库是 `Qingci-Bot-CE` 的插件协议层 SDK，独立版本演进，自 1.15.2 起以官方 PyPI（`qingci-plugin-sdk`）分发。
-> 代码规范见 [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)，目录职责见
-> [docs/PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md)。本文只讲「怎么参与」。
+> 代码规范见 [docs/contributing/coding-standards.md](docs/contributing/coding-standards.md)，目录职责见
+> [docs/contributing/project-structure.md](docs/contributing/project-structure.md)。本文只讲「怎么参与」。
 
 ## 报告问题
 
@@ -82,7 +82,7 @@ gh pr merge --squash --delete-branch
 
 ## 发版
 
-维护者操作，流程见 [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) §6。
+维护者操作，流程见 [docs/contributing/coding-standards.md](docs/contributing/coding-standards.md) §4。
 打 `vX.Y.Z` tag 后流水线自动校验、测试、构建 wheel、以 Trusted Publishing 上传官方 PyPI 并校验入库；不再创建 GitHub Release。
 
 **主项目同步**：`Qingci-Bot-CE` 已在 `pyproject.toml` 中以 PyPI 版本区间
