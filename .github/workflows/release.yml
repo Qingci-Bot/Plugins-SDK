@@ -10,7 +10,7 @@ name: Release
 # （首版用的是 pending publisher，首次上传后自动转为正式 publisher）。字段必须与本文件一致：
 #   项目名 qingci-plugin-sdk / owner Qingci-Bot / 仓库 Plugins-SDK
 #   workflow release.yml / environment pypi
-# 详见 docs/CODING_STANDARDS.md §6。
+# 详见 docs/contributing/coding-standards.md §4。
 
 on:
   push:

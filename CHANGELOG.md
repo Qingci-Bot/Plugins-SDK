@@ -8,12 +8,33 @@ SDK 独立版本演进。**自 1.15.2 起唯一分发渠道是官方 PyPI**（`h
 （`qingci-plugin-sdk>=1.15.2,<2.0.0` 区间约束，兼容性由 ABI 能力探测保证）。历史
 GitHub Releases（v1.15.1 及以前）已于 2026-11-12 清理删除（git tag 保留），发布说明见本文件。
 
-发版流程见 [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) §6：打 `vX.Y.Z` tag 即自动
+发版流程见 [docs/contributing/coding-standards.md](docs/contributing/coding-standards.md) §4：打 `vX.Y.Z` tag 即自动
 校验、测试、构建 wheel、上传 PyPI 并校验入库。
 
-## [Unreleased]
+## [1.16.0] - 2026-12-06
+
+### 新增与优化
+
+- **`@llm_tool` 自动推断 JSON Schema**：省略 `parameters` 时通过标准库 `inspect.signature` + `get_type_hints` 自动推断参数类型（`str`/`int`/`float`/`bool`/`list[T]`/`dict`/`T | None`）与 `required`/`default`（零依赖）；同步统一 logger 名称为 `qingci-bot.sdk.llm_tool`
+- **多模态图片解析并发与安全加固（`media.py`）**：`resolve_images()` 改为 `asyncio.gather` 并发解析并保序；本地文件读取前强制校验常见图片魔数（防非图片本地文件泄漏）并新增 `allow_local_files` 开关；base64 解码前预检长度上限防内存放大；本地 IO 与编码卸载至线程池避免阻塞事件循环
+- **热路径性能优化**：`MatcherContext.from_message_context()` 缓存 `MessageContext` 字段列表并单次构造（消除 `replace()` 二次分配）；`MessageContext.from_v12_event()` 避免二次浅拷贝；`translate_v11_event()` 移除函数内重复导入；`fullmatch` / `USER` / `GROUP_MEMBER` 改为 `frozenset` O(1) 查找；`command` 预计算前缀与长度
+- **协程级收集栈隔离**：`matcher.py` 与 `llm_tool.py` 的模块级收集栈从 `threading.Lock + list` 升级为 `contextvars.ContextVar`，同时隔离多线程与并发 `asyncio` 任务
+- **类型标注增强**：`Session.pause()` / `finish()` / `reject()` 返回类型改为 `typing.NoReturn`，静态类型检查器可自动识别不可达分支并收窄类型
+- **`I18n` 多语言分桶与回退**：支持按 locale 分桶缓存与 `fallback_locale` 自动回退（切换语言无需重读磁盘，保持 `_data` 向后兼容）
+
+### 修复
+
+- **`segments.py` v11 媒体段嗅探与 CQ 码反转义**：`Message._looks_v11()` 补齐 `image`/`video`/`audio`/`file` 段（含 `file`/`url` 且无 `file_id`）的识别；`parse_cq_string()` 补齐 `&amp;` / `&#91;` / `&#93;` / `&#44;` 反转义
+- **`events.py` 请求回退与非数字 OpenID 兼容**：`parse_request_event()` 未知 `request_type` 正确回退 `RequestEvent` 基类（此前误返 `FriendRequestEvent`）；`NoticeEvent`/`RequestEvent` 的 ID 字段兼容非数字 OpenID 字符串（`int | str`），不再静默归零
+- **`permission.py` 跨类型 ID 匹配与空标签一致性**：`SUPERUSER` 与 `ADMIN` 统一按 `str` 比较避免 `int`/`str` 失配；`Permission.__or__` 与 `__invert__` 对空 label 统一兜底为 `?`
+- **`rule.py` 取反规则上下文隔离**：`Rule.__invert__`（`~rule`）增加 `ctx` 快照与还原，避免内部 checker 对 `command`/`subcommand`/`args` 的副作用泄漏
+- **`ratelimit.py` 淘汰顺序修复**：LRU 淘汰移至确认放行、准备写入新键之前，被拒绝的新用户不再驱逐已有活跃用户记录
 
 ### 文档
+
+- **全量重构与分区拆分**：将 40 KB 单体 `PLUGIN_GUIDE.md` 与扁平 `docs/*.md` 重写为三大分区——`docs/guide/`（`getting-started` / `matchers-and-rules` / `messages-and-events` / `sessions-and-state` / `advanced`）、`docs/reference/api.md`、`docs/contributing/`（`publishing-plugins` / `project-structure` / `coding-standards`）与总索引 `docs/README.md`；修复 `README.md` 极简示例中的未实现抽象方法与非法装饰器用法；`tests/test_docs.py` 改为递归校验 `docs/**/*.md` 全部文档
+
+### 历史变更归入（自 1.15.2 以来）
 
 - **README 门面化拆分**：README.md 1536 → 91 行，只留定位 / 文档导航 / 特性 / 5 分钟极简上手 / 许可；面向插件作者的长内容按职责拆入 docs/——`GETTING_STARTED.md`（环境准备、5 分钟跑通、第一个插件、项目结构）、`PLUGIN_GUIDE.md`（核心概念、命令管理、常见场景）、`API.md`（完整导入清单与核心 API 签名）、`PUBLISHING.md`（发布流程与排障 FAQ）
 - `tests/test_docs.py` 同步改为校验 README + docs/ 全部文档（代码块语法、导入符号存在性、`__all__` 导出可见性、导出项数），新增文档自动纳入

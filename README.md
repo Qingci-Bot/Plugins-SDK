@@ -1,79 +1,88 @@
-# Qingci-Bot-CE 插件开发工作区
+# Qingci-Bot Plugins-SDK
 
 > **代码托管**：本项目以 [GitHub](https://github.com/Qingci-Bot/Plugins-SDK) 为唯一仓库；贡献与提 PR 一律以 GitHub 为准。
 
 > **版权与授权**：本仓库（与 [Qingci-Bot-CE](https://github.com/Qingci-Bot/Qingci-Bot-CE)）原为 **[Zhou Zhe (aka luoqingci)](https://github.com/luoqingciya)** 的个人项目，版权完整、排他地归其个人所有；[Qingci-Bot](https://github.com/Qingci-Bot) 组织获永久、不可撤销的 GPLv3 使用 / 修改 / 分发许可及维权授权，负责持续维护，**不是共同版权人**。完整授权文本见 [NOTICE](./NOTICE)。
 
-独立于主项目的插件开发环境，包含完整的 SDK 和模板。你只需要一台电脑、一个代码编辑器，就可以开始开发插件。
-
-本仓库是**插件协议层的唯一来源**：`PluginBase`/`Matcher`/`Permission`/`Rule`/`MessageContext` 等协议定义在这里维护，主项目 `Qingci-Bot-CE` 的 `bot/plugin/protocol/` 为薄转发（`bot/plugin/` 顶层同名文件为兼容再导出），内置插件与外部插件共用同一套 API。
-
-> 主项目：[Qingci-Bot-CE](https://github.com/Qingci-Bot/Qingci-Bot-CE) — 基于 Python 的 QQ 机器人框架
+**零运行时依赖**的 Qingci-Bot 插件开发工具包与独立工作区，同时作为主项目 [Qingci-Bot-CE](https://github.com/Qingci-Bot/Qingci-Bot-CE) 插件协议层的**唯一来源**：`PluginBase`、`Matcher`、`Rule`、`Permission`、`MessageContext`、OneBot 12 消息段、类型化事件、`Session`、`@llm_tool`、`I18n` 与媒体解析均在此定义，主项目通过 `bot/plugin/protocol/` 薄转发，内置插件与外部插件共用完全一致的 API。
 
 ---
 
-## 文档导航
+## 核心特性
 
-**开发：**
-
-- [快速上手](docs/GETTING_STARTED.md) — 环境准备、5 分钟跑通、第一个插件、项目结构
-- [插件开发指南](docs/PLUGIN_GUIDE.md) — 核心概念、命令管理、常见场景（匹配器 / 权限 / 会话 / 事件总线 / LLM 工具）
-- [API 参考](docs/API.md) — 完整导入清单与核心 API 签名
-- [发布与常见问题](docs/PUBLISHING.md) — 插件放进主项目运行、发布流程、排障 FAQ
-
-**参与贡献：**
-
-- [项目结构规范](docs/PROJECT_STRUCTURE.md) — 目录职责与产物归属
-- [编码规范](docs/CODING_STANDARDS.md) — 代码组织、提交前检查与发版流程
-- [贡献指南](CONTRIBUTING.md) — 开发环境、提交与 PR 流程
-- [安全策略](SECURITY.md) — 漏洞报告与供应链
-- [变更记录](CHANGELOG.md) — 版本历史
-- [PyPI 包页面](https://pypi.org/project/qingci-plugin-sdk/) — 已发布版本与 wheel（唯一分发渠道；GitHub Releases 已停用，发布说明见 CHANGELOG.md）
+- **零依赖、完整类型标注**：仅依赖 Python 3.10+ 标准库，内置 PEP 561 `py.typed`，IDE 补全与 `mypy` 开箱即用
+- **OneBot 12 统一模型**：屏蔽 OneBot 11/12、Telegram、QQ 官方机器人平台差异，支持非数字 OpenID 与 CQ 码自动归一
+- **声明式匹配与会话阶梯**：`Matcher` / `Rule`（`&` / `|` / `~`）/ `Permission` 自由组合，`Session`（`send` / `pause` / `finish` / `reject`）支持多轮交互
+- **LLM 原生协作**：`@llm_tool` 自动从函数签名与类型注解推断 JSON Schema，轻松注册 Function Calling 工具；`resolve_images` 并发解析多模态图片并内置魔数校验
+- **生态配套完善**：支持插件级配置、导出/导入、中间件、多语言 `I18n`（含 `fallback_locale`）、Web 页面与 API 注册
 
 ---
 
-## 特性
-
-- **协议层唯一来源**：`PluginBase` / `Matcher` / `Permission` / `Rule` / `MessageContext` 在本仓库维护，主项目薄转发，插件与主项目共用同一套 API
-- **零门槛上手**：模板 + 分步指南，一台电脑、一个编辑器即可开始
-- **热重载**：改代码无需重启，保存即生效
-- **权限 / 规则 / 会话 / LLM 工具**：开箱即用的插件能力全家桶
-
-## 5 分钟上手（极简版）
+## 5 分钟上手
 
 ```bash
-# 1. 获取开发工作区并安装 SDK（或直接 uv add qingci-plugin-sdk 装 PyPI 发布版）
+# 安装 PyPI 正式包（推荐）
+uv add qingci-plugin-sdk
+
+# 或克隆本工作区做本地开发
 git clone https://github.com/Qingci-Bot/Plugins-SDK.git
 cd Plugins-SDK
 uv venv && uv pip install -e .
 ```
 
+复制 `plugins/_template` 为 `plugins/hello`，编辑 `plugins/hello/__init__.py`：
+
 ```python
-# 2. 从模板创建插件：xcopy /E /I plugins\_template plugins\hello（Windows）
-#    cp -r plugins/_template plugins/hello（Mac / Linux）
-# 3. 编辑 plugins/hello/__init__.py：
-from qingci_plugin_sdk import PluginBase, on_command
+from qingci_plugin_sdk import MatcherContext, PluginBase, llm_tool, on_command
 
 
-class Plugin(PluginBase):
+@on_command("hello", aliases=("hi", "你好"), description="跨平台问候")
+async def handle_hello(ctx: MatcherContext) -> str:
+    return f"你好 {ctx.sender_name or ctx.user_id}，来自 {ctx.platform}！"
+
+
+@llm_tool(description="向指定用户生成一句定制问候语")
+def greet_user(username: str, excited: bool = False) -> str:
+    mark = "！" if excited else "。"
+    return f"欢迎 {username} 使用 Qingci-Bot CE{mark}"
+
+
+class HelloPlugin(PluginBase):
     name = "hello"
     version = "0.1.0"
+    description = "我的第一个 Qingci-Bot 插件"
 
-    @on_command("hello")
-    async def hello(self, ctx):
-        """处理 /hello 命令"""
-        await ctx.reply("你好！")
+    async def on_load(self) -> None:
+        pass
+
+    async def on_unload(self) -> None:
+        pass
 ```
 
-```bash
-# 4. 把插件目录复制到主项目 Qingci-Bot-CE 的 plugins/ 下，重启即加载
-```
-
-完整步骤与多平台 / 依赖 / 调试说明见 [快速上手](docs/GETTING_STARTED.md)。
+将 `plugins/hello` 复制到主项目 `Qingci-Bot-CE` 的 `plugins/` 目录即可自动加载（支持开发期热重载）。
 
 ---
 
-## 许可
+## 文档导航
+
+完整索引见 [docs/README.md](docs/README.md)：
+
+| 分区 | 文档 | 内容 |
+| --- | --- | --- |
+| **入门** | [快速上手](docs/guide/getting-started.md) | 环境准备、第一个插件、模板说明与宿主运行 |
+| **核心指南** | [匹配器、规则与权限](docs/guide/matchers-and-rules.md) | `Matcher` 工厂、`Rule` 组合、`Permission`、别名/子指令/类型化参数 |
+| **核心指南** | [消息段、事件与多模态](docs/guide/messages-and-events.md) | `MessageContext`、OneBot 12 消息段、类型化事件、并发图片解析 |
+| **核心指南** | [会话阶梯、状态与限流](docs/guide/sessions-and-state.md) | 多轮交互 `Session`、`session_state`、`RateLimiter` |
+| **进阶能力** | [进阶能力与宿主集成](docs/guide/advanced.md) | 生命周期、配置、导出、中间件、`@llm_tool`、`I18n`、Web 页面/API |
+| **API 参考** | [完整 API 速查](docs/reference/api.md) | 包级 `__all__` 全量清单与核心签名速查 |
+| **维护与发布** | [插件发布与 FAQ](docs/contributing/publishing-plugins.md) | 上架插件市场、打包分发与排障 FAQ |
+| **维护与发布** | [项目结构规范](docs/contributing/project-structure.md) · [编码与发版规范](docs/contributing/coding-standards.md) | 仓库边界、质量门禁、PyPI Trusted Publishing 发版流程 |
+
+其它治理文档：[贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md) · [变更记录](CHANGELOG.md) · [PyPI 包页面](https://pypi.org/project/qingci-plugin-sdk/)（唯一分发渠道；GitHub Releases 已停用）。
+
+---
+
+## 许可证
 
 [GPL-3.0-or-later](LICENSE)。
 

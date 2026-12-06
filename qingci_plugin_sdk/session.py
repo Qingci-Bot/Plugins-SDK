@@ -29,7 +29,7 @@
 """
 
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 if TYPE_CHECKING:
     pass
@@ -102,19 +102,19 @@ class Session:
         """
         self._send_fn = send_fn
 
-    async def pause(self, text: str | None = None) -> None:
+    async def pause(self, text: str | None = None) -> NoReturn:
         """发送文本（可选）并挂起，等待同会话的下一条消息"""
         if text and self._send_fn is not None:
             await self._send_fn(text)
         raise PauseException(text)
 
-    async def finish(self, text: str | None = None) -> None:
+    async def finish(self, text: str | None = None) -> NoReturn:
         """发送文本（可选）并结束本会话阶梯"""
         if text and self._send_fn is not None:
             await self._send_fn(text)
         raise FinishException(text)
 
-    async def reject(self, text: str | None = None) -> None:
+    async def reject(self, text: str | None = None) -> NoReturn:
         """发送文本（可选），拒绝当前输入并继续等待"""
         if text and self._send_fn is not None:
             await self._send_fn(text)

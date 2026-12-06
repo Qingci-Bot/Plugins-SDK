@@ -41,6 +41,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, get_type_hints
 
+from .segments import parse_cq_string
+
 __all__ = [
     "NoticeEvent",
     "GroupIncreaseNotice",
@@ -76,6 +78,28 @@ def _int(value, default: int = 0) -> int:
     """安全转 int：非法值回退默认，不抛异常"""
     try:
         return int(value or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _id(value, default: int | str = 0, *, keep_str: bool = False) -> int | str:
+    """安全解析平台 ID：数字字符串转 int（兼容 OB11）；v12/多平台下非数字 OpenID 保留为 str"""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return default
+        try:
+            return int(stripped)
+        except ValueError:
+            return stripped if keep_str else default
+    try:
+        return int(value)
     except (TypeError, ValueError):
         return default
 
@@ -173,12 +197,12 @@ class NoticeEvent:
     """
 
     time: int = 0  # 事件发生时间戳（秒）
-    self_id: int = 0  # 机器人自身 ID
+    self_id: int | str = 0  # 机器人自身 ID（数字或非数字 OpenID）
     post_type: str = ""  # 事件类型（恒为 "notice"）
     notice_type: str = ""  # 通知子类型（v11 命名）
     sub_type: str = ""  # 子类型（如 approve/invite/leave/kick）
-    user_id: int = 0  # 操作相关用户
-    group_id: int = 0  # 群号（群相关事件）
+    user_id: int | str = 0  # 操作相关用户
+    group_id: int | str = 0  # 群号（群相关事件）
     raw_event: dict = field(default_factory=dict, repr=False)  # 原始事件
     # v12 基础字段
     type: str = ""  # v12 事件类型（恒为 "notice"）
@@ -192,21 +216,21 @@ class NoticeEvent:
 class GroupIncreaseNotice(NoticeEvent):
     """群成员增加（sub_type: approve/invite/manage）"""
 
-    operator_id: int = 0  # 操作者
+    operator_id: int | str = 0  # 操作者
 
 
 @dataclass
 class GroupDecreaseNotice(NoticeEvent):
     """群成员减少（sub_type: leave/kick/kick_me）"""
 
-    operator_id: int = 0  # 操作者
+    operator_id: int | str = 0  # 操作者
 
 
 @dataclass
 class GroupBanNotice(NoticeEvent):
     """群禁言（sub_type: ban/lift_ban）"""
 
-    operator_id: int = 0  # 操作者
+    operator_id: int | str = 0  # 操作者
     duration: int = 0  # 禁言时长（秒）
 
 
@@ -219,15 +243,15 @@ class GroupAdminNotice(NoticeEvent):
 class GroupRecallNotice(NoticeEvent):
     """群消息撤回（sub_type: recall）"""
 
-    operator_id: int = 0  # 操作者
-    message_id: int = 0  # 被撤回消息 ID
+    operator_id: int | str = 0  # 操作者
+    message_id: int | str = 0  # 被撤回消息 ID
 
 
 @dataclass
 class FriendRecallNotice(NoticeEvent):
     """好友消息撤回"""
 
-    message_id: int = 0  # 被撤回消息 ID
+    message_id: int | str = 0  # 被撤回消息 ID
 
 
 @dataclass
@@ -246,21 +270,21 @@ class GroupUploadNotice(NoticeEvent):
 class PokeNotice(NoticeEvent):
     """戳一戳（sub_type: poke）"""
 
-    target_id: int = 0  # 被戳用户
+    target_id: int | str = 0  # 被戳用户
 
 
 @dataclass
 class FriendPokeNotice(NoticeEvent):
     """好友戳一戳（扩展通知，NapCat / LLBot 等）"""
 
-    target_id: int = 0  # 被戳用户
+    target_id: int | str = 0  # 被戳用户
 
 
 @dataclass
 class GroupLuckyKingNotice(NoticeEvent):
     """群红包运气王（扩展通知）"""
 
-    target_id: int = 0  # 运气王用户
+    target_id: int | str = 0  # 运气王用户
 
 
 @dataclass
@@ -374,14 +398,15 @@ def parse_notice_event(raw: dict) -> NoticeEvent:
     elif detail_type == "group_member_ban":
         sub_type = sub_type or "ban"
 
+    is_v12 = bool(detail_type or raw.get("type") or raw.get("platform"))
     kwargs: dict[str, object] = {
         "time": _int(raw.get("time")),
-        "self_id": _int(raw.get("self_id")),
+        "self_id": _id(raw.get("self_id"), keep_str=is_v12),
         "post_type": _str(raw.get("post_type", "notice")),
         "notice_type": notice_type,
         "sub_type": sub_type,
-        "user_id": _int(raw.get("user_id")),
-        "group_id": _int(raw.get("group_id")),
+        "user_id": _id(raw.get("user_id"), keep_str=is_v12),
+        "group_id": _id(raw.get("group_id"), keep_str=is_v12),
         "raw_event": dict(raw),
         "type": _str(raw.get("type", "notice")),
         "detail_type": detail_type or _str(raw.get("detail_type")),
@@ -390,7 +415,7 @@ def parse_notice_event(raw: dict) -> NoticeEvent:
         "platform": _str(raw.get("platform")),
     }
     cls, extra_fields = _NOTICE_CLASSES.get(notice_type, (NoticeEvent, ()))
-    # 按目标字段类型归一，而非源值类型：OB12 字符串 ID 会被转回 int，
+    # 按目标字段类型归一，而非源值类型：OB12 数字字符串转 int、v12 非数字 OpenID 保留 str，
     # MessageEditedEvent.message_id（str 语义）保持 str，is_at_bot 保持 bool。
     target_types = _class_hints(cls)
     for name in extra_fields:
@@ -400,6 +425,8 @@ def parse_notice_event(raw: dict) -> NoticeEvent:
             kwargs[name] = dict(value) if isinstance(value, dict) else {}
         elif target is bool:
             kwargs[name] = _bool(value)
+        elif target == (int | str):
+            kwargs[name] = _id(value, keep_str=is_v12)
         elif target is int:
             kwargs[name] = _int(value)
         elif target is str:
@@ -420,11 +447,11 @@ class RequestEvent:
     """
 
     time: int = 0  # 事件发生时间戳（秒）
-    self_id: int = 0  # 机器人自身 ID
+    self_id: int | str = 0  # 机器人自身 ID
     post_type: str = ""  # 事件类型（恒为 "request"）
     request_type: str = ""  # 请求子类型（friend/group）
     sub_type: str = ""  # 子类型（group: add/invite）
-    user_id: int = 0  # 请求者
+    user_id: int | str = 0  # 请求者
     comment: str = ""  # 验证信息
     flag: str = ""  # 请求 flag（审批时回传）
     raw_event: dict = field(default_factory=dict, repr=False)  # 原始事件
@@ -445,7 +472,7 @@ class FriendRequestEvent(RequestEvent):
 class GroupRequestEvent(RequestEvent):
     """加群请求/邀请（sub_type: add/invite）"""
 
-    group_id: int = 0  # 目标群号
+    group_id: int | str = 0  # 目标群号
 
 
 def parse_request_event(raw: dict) -> RequestEvent:
@@ -458,13 +485,14 @@ def parse_request_event(raw: dict) -> RequestEvent:
     """
     detail_type = _str(raw.get("detail_type"))
     request_type = detail_type or _str(raw.get("request_type"))
+    is_v12 = bool(detail_type or raw.get("type") or raw.get("platform"))
     kwargs: dict[str, object] = {
         "time": _int(raw.get("time")),
-        "self_id": _int(raw.get("self_id")),
+        "self_id": _id(raw.get("self_id"), keep_str=is_v12),
         "post_type": _str(raw.get("post_type", "request")),
         "request_type": request_type,
         "sub_type": _str(raw.get("sub_type")),
-        "user_id": _int(raw.get("user_id")),
+        "user_id": _id(raw.get("user_id"), keep_str=is_v12),
         "comment": _str(raw.get("comment")),
         "flag": _str(raw.get("flag")),
         "raw_event": dict(raw),
@@ -475,9 +503,11 @@ def parse_request_event(raw: dict) -> RequestEvent:
         "platform": _str(raw.get("platform")),
     }
     if request_type == "group":
-        kwargs["group_id"] = _int(raw.get("group_id"))
+        kwargs["group_id"] = _id(raw.get("group_id"), keep_str=is_v12)
         return GroupRequestEvent(**kwargs)  # type: ignore[arg-type]
-    return FriendRequestEvent(**kwargs)  # type: ignore[arg-type]
+    if request_type == "friend":
+        return FriendRequestEvent(**kwargs)  # type: ignore[arg-type]
+    return RequestEvent(**kwargs)  # type: ignore[arg-type]
 
 
 def parse_event(post_type: str, raw: dict) -> NoticeEvent | RequestEvent | None:
@@ -545,8 +575,6 @@ def translate_v11_event(event: dict, *, impl: str = "") -> dict[str, Any]:
     原值（默认空），impl 由调用方传入（如 "onebot11"）；宿主可在返回后
     补充平台字段。
     """
-    from .segments import parse_cq_string
-
     post_type = event.get("post_type", "")
 
     def _base_fields(event_type: str, detail_type: str) -> dict[str, Any]:

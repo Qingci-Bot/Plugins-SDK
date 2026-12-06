@@ -75,7 +75,7 @@ def test_class_method_is_rejected_with_warning(caplog):
     """
     collector = begin_tool_collection()
     try:
-        with caplog.at_level(logging.WARNING, logger="qingci-plugin-sdk.llm_tool"):
+        with caplog.at_level(logging.WARNING, logger="qingci-bot.sdk.llm_tool"):
             code = """
 class _Holder:
     @llm_tool_decorator()
@@ -117,11 +117,45 @@ def test_collector_is_stack_for_nested_loading():
     finally:
         end_tool_collection()
         end_tool_collection()
-    assert llm_tool._collector_stack == []
+    assert llm_tool._collector_stack.get() == ()
 
 
 def test_end_on_empty_stack_is_noop():
     """宿主可能在异常路径多调用一次 end，不应抛异常"""
-    assert llm_tool._collector_stack == []
+    assert llm_tool._collector_stack.get() == ()
     end_tool_collection()
-    assert llm_tool._collector_stack == []
+    assert llm_tool._collector_stack.get() == ()
+
+
+def test_auto_infer_parameters_schema():
+    """未显式传 parameters 时自动从函数签名与类型注解生成 JSON Schema"""
+    collector = begin_tool_collection()
+    try:
+
+        @llm_tool_decorator(description="查询天气")
+        def get_weather(
+            city: str,
+            days: int = 3,
+            metric: bool = True,
+            ratio: float = 0.5,
+            tags: list[str] | None = None,
+            extra: dict | None = None,
+            *args,
+            **kwargs,
+        ) -> str:
+            return city
+
+    finally:
+        end_tool_collection()
+
+    spec = collector[0]
+    props = spec.parameters["properties"]
+    assert spec.parameters["type"] == "object"
+    assert spec.parameters["required"] == ["city"]
+    assert props["city"] == {"type": "string"}
+    assert props["days"] == {"type": "integer", "default": 3}
+    assert props["metric"] == {"type": "boolean", "default": True}
+    assert props["ratio"] == {"type": "number", "default": 0.5}
+    assert props["tags"] == {"type": "array", "items": {"type": "string"}, "default": None}
+    assert props["extra"] == {"type": "object", "default": None}
+    assert "args" not in props and "kwargs" not in props
