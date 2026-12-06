@@ -124,9 +124,9 @@ class MessageContext:
             ctx.channel_id = str(raw.get("channel_id", "") or "")
         elif detail_type in ("private", "group"):
             ctx.message_type = detail_type
-        # 消息段归一化（自动处理 v11 段输入）
+        # 消息段归一化（自动处理 v11 段输入）；msg 为本次新建对象，直接复用其 segments 避免二次浅拷贝
         msg = Message.from_raw(raw.get("message"))
-        ctx.segments = msg.as_dicts()
+        ctx.segments = msg.segments
         # 便捷字段计算
         ctx.raw_message = str(raw.get("alt_message", "") or msg.extract_plain_text())
         ctx.plain_text = msg.extract_plain_text()

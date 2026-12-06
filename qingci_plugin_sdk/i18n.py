@@ -26,11 +26,23 @@ logger = logging.getLogger("qingci-bot.i18n")
 
 
 class I18n:
-    """轻量翻译器"""
+    """轻量翻译器（支持多语言分桶缓存与 fallback_locale 回退）"""
 
-    def __init__(self, locale: str = "zh-CN", translations: dict | None = None):
+    def __init__(
+        self,
+        locale: str = "zh-CN",
+        translations: dict | None = None,
+        *,
+        fallback_locale: str = "zh-CN",
+    ):
         self._locale = locale
-        self._data: dict[str, str] = dict(translations or {})
+        self._fallback_locale = fallback_locale
+        self._locales: dict[str, dict[str, str]] = {locale: dict(translations or {})}
+
+    @property
+    def _data(self) -> dict[str, str]:
+        """当前 locale 的翻译字典（向后兼容旧代码直接访问 _data）"""
+        return self._locales.setdefault(self._locale, {})
 
     @property
     def locale(self) -> str:
@@ -39,13 +51,30 @@ class I18n:
     @locale.setter
     def locale(self, value: str) -> None:
         self._locale = value
+        self._locales.setdefault(value, {})
+
+    @property
+    def fallback_locale(self) -> str:
+        return self._fallback_locale
+
+    @fallback_locale.setter
+    def fallback_locale(self, value: str) -> None:
+        self._fallback_locale = value
 
     def t(self, key: str, **kwargs) -> str:
         """翻译 key，支持 {placeholder} 格式化。
 
-        未命中的 key 原样返回（便于发现缺失资源而不崩溃）。
+        查找顺序：当前 locale → fallback_locale → 原样返回 key（便于发现缺失资源而不崩溃）。
         """
-        template = self._data.get(key, key)
+        current = self._locales.get(self._locale)
+        if current is not None and key in current:
+            template = current[key]
+        else:
+            fallback = self._locales.get(self._fallback_locale)
+            if fallback is not None and key in fallback:
+                template = fallback[key]
+            else:
+                template = key
         if kwargs and isinstance(template, str) and "{" in template:
             try:
                 return template.format(**kwargs)
@@ -63,19 +92,20 @@ class I18n:
         Returns:
             True 表示成功加载了翻译文件
         """
-        locale = locale or self.locale
-        path = Path(directory) / "i18n" / f"{locale}.json"
+        target = locale or self.locale
+        path = Path(directory) / "i18n" / f"{target}.json"
         if not path.is_file():
             return False
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                self._data.update(data)
+                self._locales.setdefault(target, {}).update(data)
                 return True
         except (json.JSONDecodeError, OSError) as e:
             logger.warning(f"i18n 翻译文件加载失败 {path}: {e}")
         return False
 
-    def set(self, key: str, value: str) -> None:
-        """手动设置单条翻译"""
-        self._data[key] = value
+    def set(self, key: str, value: str, *, locale: str | None = None) -> None:
+        """手动设置单条翻译（默认写入当前 locale）"""
+        target = locale or self._locale
+        self._locales.setdefault(target, {})[key] = value

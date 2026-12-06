@@ -88,13 +88,18 @@ class Rule:
         original_checkers = self._checkers[:]
 
         async def _not_checker(bot, event, ctx):
-            for c in original_checkers:
-                r = c(bot, event, ctx)
-                if hasattr(r, "__await__"):
-                    r = await r
-                if not r:
-                    return True
-            return False
+            # 取反判定不应泄漏内部 checker 对 ctx（如 command/subcommand/args）的副作用
+            backup = dict(vars(ctx)) if hasattr(ctx, "__dict__") else {}
+            try:
+                for c in original_checkers:
+                    r = c(bot, event, ctx)
+                    if hasattr(r, "__await__"):
+                        r = await r
+                    if not r:
+                        return True
+                return False
+            finally:
+                _restore_ctx(ctx, backup)
 
         rule._checkers = [_not_checker]
         return rule
@@ -132,7 +137,7 @@ def endswith(suffix: str | tuple[str, ...]) -> Rule:
 
 def fullmatch(text: str | tuple[str, ...]) -> Rule:
     """完全匹配"""
-    texts = (text,) if isinstance(text, str) else tuple(text)
+    texts = frozenset((text,) if isinstance(text, str) else text)
     return Rule(lambda bot, event, ctx: ctx.plain_text in texts)
 
 
@@ -158,22 +163,21 @@ def regex(pattern: str | re.Pattern, flags: int = 0) -> Rule:
 def command(cmd: str | tuple[str, ...]) -> Rule:
     """命令匹配，支持别名。匹配后 ctx.command 为命令名，ctx.args 为参数"""
     commands = (cmd,) if isinstance(cmd, str) else tuple(cmd)
+    # 预计算带空格前缀与长度，避免每条消息重复拼接字符串
+    prepared = tuple((c, c + " ", len(c)) for c in commands)
 
     def _check(bot, event, ctx):
         text = ctx.plain_text
-        if text.startswith("/"):
-            text_for_match = text[1:]
-        else:
-            text_for_match = text
+        text_for_match = text[1:] if text.startswith("/") else text
 
-        for c in commands:
+        for c, prefix, length in prepared:
             if text_for_match == c:
                 ctx.command = c
                 ctx.args = ""
                 return True
-            if text_for_match.startswith(c + " "):
+            if text_for_match.startswith(prefix):
                 ctx.command = c
-                ctx.args = text_for_match[len(c) :].strip()
+                ctx.args = text_for_match[length:].strip()
                 return True
         return False
 

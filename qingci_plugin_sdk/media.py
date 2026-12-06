@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 from pathlib import Path
@@ -48,22 +49,27 @@ _MAGIC: tuple[tuple[bytes, str], ...] = (
 )
 
 
-def _sniff_mime(data: bytes) -> str:
-    """按魔数猜 MIME，猜不出按 PNG 处理（模型侧多数会自行纠正）"""
+def _detect_image_mime(data: bytes) -> str | None:
+    """按魔数检测常见图片 MIME；非图片字节返回 None"""
     for magic, mime in _MAGIC:
         if data.startswith(magic):
             return mime
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
-    return "image/png"
+    return None
 
 
-def _to_data_uri(data: bytes) -> str:
-    return f"data:{_sniff_mime(data)};base64,{base64.b64encode(data).decode('ascii')}"
+def _sniff_mime(data: bytes) -> str:
+    """按魔数猜 MIME，猜不出按 PNG 处理（模型侧多数会自行纠正）"""
+    return _detect_image_mime(data) or "image/png"
+
+
+def _to_data_uri(data: bytes, mime: str | None = None) -> str:
+    return f"data:{mime or _sniff_mime(data)};base64,{base64.b64encode(data).decode('ascii')}"
 
 
 def _from_local_file(path: Path, max_bytes: int) -> str | None:
-    """本地文件 → data URI（先看大小，避免把超大文件读进内存）"""
+    """本地文件 → data URI（先看大小，再验图片魔数，防止误读非图片本地文件）"""
     try:
         size = path.stat().st_size
     except OSError:
@@ -74,13 +80,45 @@ def _from_local_file(path: Path, max_bytes: int) -> str | None:
         logger.warning("图片过大已跳过：%s（%d 字节 > 上限 %d）", path, size, max_bytes)
         return None
     try:
-        return _to_data_uri(path.read_bytes())
+        data = path.read_bytes()
     except OSError as e:
         logger.warning("读取本地图片失败：%s（%s）", path, e)
         return None
+    mime = _detect_image_mime(data)
+    if mime is None:
+        logger.warning("本地文件非有效图片格式，已跳过：%s", path)
+        return None
+    return _to_data_uri(data, mime)
 
 
-def _from_response(resp: dict[str, Any], max_bytes: int) -> str | None:
+def _decode_base64_image(b64: str, max_bytes: int) -> str | None:
+    """解码 base64 图片并在解码前拦截明显超长负载，避免内存峰值"""
+    raw = b64[len(_BASE64_PREFIX) :] if b64.startswith(_BASE64_PREFIX) else b64
+    if not raw:
+        return None
+    # base64 编码长度约为原字节的 4/3；先粗检上限，避免超大载荷先分配内存
+    max_b64_len = (max_bytes * 4 // 3) + 16
+    if len(raw) > max_b64_len:
+        logger.warning("图片 base64 过大已跳过：%d 字符 > 上限估算 %d", len(raw), max_b64_len)
+        return None
+    try:
+        data = base64.b64decode(raw, validate=False)
+    except (ValueError, TypeError):
+        return None
+    if not data:
+        return None
+    if len(data) > max_bytes:
+        logger.warning("图片过大已跳过：%d 字节 > 上限 %d", len(data), max_bytes)
+        return None
+    return _to_data_uri(data)
+
+
+def _from_response(
+    resp: dict[str, Any],
+    max_bytes: int,
+    *,
+    allow_local_files: bool = True,
+) -> str | None:
     """从平台 API 响应里提取可用地址
 
     兼容三种返回形态（不同实现端不一致）：
@@ -94,26 +132,21 @@ def _from_response(resp: dict[str, Any], max_bytes: int) -> str | None:
 
     b64 = resp.get("base64")
     if isinstance(b64, str) and b64:
-        raw = b64[len(_BASE64_PREFIX) :] if b64.startswith(_BASE64_PREFIX) else b64
-        try:
-            data = base64.b64decode(raw, validate=False)
-        except (ValueError, TypeError):
-            data = b""
-        if data:
-            if len(data) > max_bytes:
-                logger.warning("图片过大已跳过：%d 字节 > 上限 %d", len(data), max_bytes)
-                return None
-            return _to_data_uri(data)
+        return _decode_base64_image(b64, max_bytes)
 
     file = resp.get("file")
     if isinstance(file, str) and file:
         if file.startswith(_PASSTHROUGH_PREFIXES):
             return file
         if file.startswith(_BASE64_PREFIX):
-            return _from_response({"base64": file}, max_bytes)
-        path = Path(file)
-        if path.is_file():
-            return _from_local_file(path, max_bytes)
+            return _decode_base64_image(file, max_bytes)
+        if allow_local_files:
+            try:
+                path = Path(file)
+                if path.is_file():
+                    return _from_local_file(path, max_bytes)
+            except OSError:
+                pass
 
     return None
 
@@ -124,6 +157,7 @@ async def resolve_image(
     *,
     max_bytes: int = DEFAULT_MAX_BYTES,
     timeout: float = 15.0,
+    allow_local_files: bool = True,
 ) -> str | None:
     """把一个图片引用解析为模型可读取的地址
 
@@ -132,6 +166,7 @@ async def resolve_image(
         ref: 图片引用——可能是 URL、data URI、`base64://` 串、本地路径或不透明 file_id
         max_bytes: 本地编码时的字节上限（URL 直链不受此限制）
         timeout: 调用平台 API 的超时（秒）
+        allow_local_files: 是否允许读取本地图片文件（默认 True，且强制校验图片魔数）
 
     Returns:
         `http(s)` URL 或 `data:` URI；无法解析时返回 None（调用方应跳过该图）
@@ -145,16 +180,17 @@ async def resolve_image(
     # base64:// 必须先于本地路径判断：内联图片可能长达数 MB，
     # 当成路径去 stat 会在 Linux 上抛 OSError（File name too long）
     if ref.startswith(_BASE64_PREFIX):
-        return _from_response({"base64": ref}, max_bytes)
+        return _decode_base64_image(ref, max_bytes)
 
     # 本地路径（部分适配器直接下发文件路径）。
-    # is_file() 对超长/非法路径会抛 OSError，需兜住——不能因为一个坏引用中断整批解析。
-    try:
-        path = Path(ref)
-        if path.is_file():
-            return _from_local_file(path, max_bytes)
-    except OSError:
-        pass
+    # is_file() 对超长/非法路径会抛 OSError，需兜住；文件读取放线程池避免阻塞事件循环。
+    if allow_local_files:
+        try:
+            path = Path(ref)
+            if path.is_file():
+                return await asyncio.to_thread(_from_local_file, path, max_bytes)
+        except OSError:
+            pass
 
     if connection is None:
         return None
@@ -171,7 +207,9 @@ async def resolve_image(
             continue
         if not isinstance(resp, dict):
             continue
-        resolved = _from_response(resp, max_bytes)
+        resolved = await asyncio.to_thread(
+            _from_response, resp, max_bytes, allow_local_files=allow_local_files
+        )
         if resolved:
             return resolved
 
@@ -186,20 +224,28 @@ async def resolve_images(
     max_bytes: int = DEFAULT_MAX_BYTES,
     max_count: int = 4,
     timeout: float = 15.0,
+    allow_local_files: bool = True,
 ) -> list[str]:
-    """批量解析，跳过无法解析的项
+    """并发批量解析图片引用，跳过无法解析的项（保持原始顺序）
 
     Args:
         refs: 原始引用列表（通常是 `ctx.images`）
         max_count: 最多保留几张（视觉模型对图片数量通常有限制，也控制成本）
+        allow_local_files: 是否允许读取本地图片文件（默认 True，且强制校验图片魔数）
     """
     if not refs:
         return []
-    if max_count > 0:
-        refs = list(refs)[:max_count]
-    out: list[str] = []
-    for ref in refs:
-        resolved = await resolve_image(connection, ref, max_bytes=max_bytes, timeout=timeout)
-        if resolved:
-            out.append(resolved)
-    return out
+    targets = list(refs)[:max_count] if max_count > 0 else list(refs)
+    results = await asyncio.gather(
+        *(
+            resolve_image(
+                connection,
+                ref,
+                max_bytes=max_bytes,
+                timeout=timeout,
+                allow_local_files=allow_local_files,
+            )
+            for ref in targets
+        )
+    )
+    return [item for item in results if item]

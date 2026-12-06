@@ -11,11 +11,11 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
-import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any
 
 from .context import MessageContext
@@ -27,6 +27,11 @@ if TYPE_CHECKING:
     from .base import PluginBase
 
 logger = logging.getLogger("qingci-bot.matcher")
+
+
+# 缓存 MessageContext 字段名：from_message_context 是每条消息必经热路径，
+# 避免每次调用重新 fields() 反射，并一次性构造 MatcherContext（省去 replace 的二次拷贝）
+_MESSAGE_CONTEXT_FIELDS: tuple[str, ...] = tuple(f.name for f in fields(MessageContext))
 
 
 @dataclass
@@ -59,9 +64,9 @@ class MatcherContext(MessageContext):
         plugin: PluginBase | None = None,
         matcher: Matcher | None = None,
     ) -> MatcherContext:
-        base_changes = {f.name: getattr(ctx, f.name) for f in fields(MessageContext)}
-        return replace(
-            cls(**base_changes),
+        base_values = {name: getattr(ctx, name) for name in _MESSAGE_CONTEXT_FIELDS}
+        return cls(
+            **base_values,
             bot=bot,
             plugin=plugin,
             matcher=matcher,
@@ -355,12 +360,12 @@ def on_request(
 
 # ============ 模块级 Matcher 收集 ============
 
-# 模块级 Matcher 收集栈：插件加载时压栈，收集到的 matcher 关联到当前插件。
-# 用栈而非单槽全局变量，保证嵌套加载（插件在 on_load 内加载/重载其他插件）
-# 时内层 end 只弹出自己的收集器，不丢失外层已收集的 matcher。
-# 线程锁保护全局栈，防御 begin/end 之间引入 await 时并发加载交错污染。
-_collector_stack: list[list] = []
-_collector_lock = threading.Lock()
+# 模块级 Matcher 收集栈：使用 ContextVar 存不可变栈元组，同时隔离多线程与并发 asyncio 协程，
+# 并支持嵌套加载（插件在 on_load 内加载/重载其他插件时互不干扰）。
+_collector_stack: contextvars.ContextVar[tuple[list, ...]] = contextvars.ContextVar(
+    "qingci_matcher_collector_stack",
+    default=(),
+)
 
 
 def _collect_module_matcher(matcher: Matcher):
@@ -370,22 +375,21 @@ def _collect_module_matcher(matcher: Matcher):
     1. PluginManager 加载模块时压入收集器 -> 收集到栈顶列表
     2. 插件在 on_load 中手动 self.matchers.append() -> 不收集（已是 Matcher 对象）
     """
-    with _collector_lock:
-        if _collector_stack:
-            _collector_stack[-1].append(matcher)
+    stack = _collector_stack.get()
+    if stack:
+        stack[-1].append(matcher)
     # 否则：matcher 直接作为装饰器返回值，由调用方自行处理
 
 
 def begin_module_collection() -> list:
     """开始收集模块级 Matcher，返回本次收集列表（可嵌套）"""
     collector: list = []
-    with _collector_lock:
-        _collector_stack.append(collector)
+    _collector_stack.set((*_collector_stack.get(), collector))
     return collector
 
 
 def end_module_collection():
     """结束最近一次收集（仅弹出栈顶，不影响外层收集器）"""
-    with _collector_lock:
-        if _collector_stack:
-            _collector_stack.pop()
+    stack = _collector_stack.get()
+    if stack:
+        _collector_stack.set(stack[:-1])

@@ -54,6 +54,16 @@ _CQ_TYPE_TO_V12: dict[str, str] = {
 }
 
 
+def _unescape_cq(text: str, *, in_param: bool = False) -> str:
+    """反转义 OneBot 11 CQ 码实体（&amp; 必须最后替换，避免二次反转义）"""
+    if "&" not in text:
+        return text
+    text = text.replace("&#91;", "[").replace("&#93;", "]")
+    if in_param:
+        text = text.replace("&#44;", ",")
+    return text.replace("&amp;", "&")
+
+
 def parse_cq_string(text: str) -> list[dict[str, Any]]:
     """把含 CQ 码的 v11 字符串消息解析为 v12 段数组（纯文本保持 text 段）
 
@@ -64,14 +74,19 @@ def parse_cq_string(text: str) -> list[dict[str, Any]]:
     pos = 0
     for m in _CQ_RE.finditer(text):
         if m.start() > pos:
-            segments.append({"type": SegmentType.TEXT, "data": {"text": text[pos : m.start()]}})
+            segments.append(
+                {
+                    "type": SegmentType.TEXT,
+                    "data": {"text": _unescape_cq(text[pos : m.start()])},
+                }
+            )
         cq_type = m.group(1)
         data: dict[str, str] = {}
         raw_kvs = m.group(2)
         if raw_kvs:
             for kv in raw_kvs.lstrip(",").split(","):
                 key, _, value = kv.partition("=")
-                data[key.strip()] = value
+                data[key.strip()] = _unescape_cq(value, in_param=True)
         v12_type = _CQ_TYPE_TO_V12.get(cq_type, cq_type)
         if v12_type == "mention":
             if data.get("qq") in ("all", "0", ""):
@@ -83,7 +98,7 @@ def parse_cq_string(text: str) -> list[dict[str, Any]]:
             # v11 reply 用 data.id，v12 用 data.message_id
             data = {"message_id": data.get("id", "")}
         elif v12_type == SegmentType.IMAGE:
-            data = {"file_id": data.get("file", "")}
+            data = {"file_id": data.get("file", "") or data.get("url", "")}
         elif v12_type in ("face", SegmentType.VOICE, SegmentType.VIDEO):
             # face 是 v11 专属段类型（v12 无标准 face 段），保留类型名透传
             data = {"file_id": data.get("file", "") or data.get("id", "")}
@@ -92,7 +107,7 @@ def parse_cq_string(text: str) -> list[dict[str, Any]]:
         segments.append({"type": v12_type, "data": data})
         pos = m.end()
     if pos < len(text):
-        segments.append({"type": SegmentType.TEXT, "data": {"text": text[pos:]}})
+        segments.append({"type": SegmentType.TEXT, "data": {"text": _unescape_cq(text[pos:])}})
     return segments
 
 
@@ -319,6 +334,7 @@ class Message:
 
         - at / at_all / record / face / forward 为 v11 专属段类型
         - reply 在 v11/v12 均存在：v11 用 id，v12 用 message_id，依字段判别
+        - image / video / audio / file 在 v11 用 file/url，v12 用 file_id
         """
         seg_type = seg.get("type")
         if seg_type in ("at", "at_all", "record", "face", "forward"):
@@ -326,6 +342,13 @@ class Message:
         if seg_type == "reply":
             data = seg.get("data", {})
             return bool(isinstance(data, dict) and "id" in data and "message_id" not in data)
+        if seg_type in ("image", "video", "audio", "file"):
+            data = seg.get("data", {})
+            return bool(
+                isinstance(data, dict)
+                and ("file" in data or "url" in data)
+                and "file_id" not in data
+            )
         return False
 
 

@@ -71,7 +71,9 @@ class Permission:
             except Exception:
                 return False
 
-        return Permission(combined_check, label=f"({self.label} | {other.label})")
+        left_label = self._label or "?"
+        right_label = other._label or "?"
+        return Permission(combined_check, label=f"({left_label} | {right_label})")
 
     def __invert__(self) -> "Permission":
         perm = Permission()
@@ -87,7 +89,7 @@ class Permission:
             return False
 
         perm._checkers = [_not_checker]
-        perm._label = f"~{self.label}"
+        perm._label = f"~{self._label or '?'}"
         return perm
 
 
@@ -101,7 +103,10 @@ async def _is_superuser(bot, event, ctx):
     cfg = bot.config.bot if bot and bot.config else None
     if cfg is None:
         return False
-    return ctx.user_id == getattr(cfg, "super_admin", None)
+    super_admin = getattr(cfg, "super_admin", None)
+    if super_admin is None or ctx.user_id in ("", None):
+        return False
+    return str(ctx.user_id) == str(super_admin)
 
 
 SUPERUSER = Permission(_is_superuser, label="SUPERUSER")
@@ -112,14 +117,19 @@ async def _is_admin(bot, event, ctx):
     cfg = bot.config.bot if bot and bot.config else None
     if cfg is None:
         return False
+    uid = ctx.user_id
+    if uid in ("", None):
+        return False
+    uid_str = str(uid)
     # 预编译集合 O(1) 成员判断；超级管理员已包含在集合内（自动继承）
     admins = getattr(cfg, "admin_set", None)
     if admins is not None:
-        return ctx.user_id in admins
-    # 兜底：旧配置对象无 admin_set 属性时回退到列表判断
-    return ctx.user_id in (cfg.admin_users or []) or ctx.user_id == getattr(
-        cfg, "super_admin", None
-    )
+        return uid in admins or uid_str in admins
+    # 兜底：旧配置对象无 admin_set 属性时回退到列表判断（统一转 str 避免 int/str 失配）
+    super_admin = getattr(cfg, "super_admin", None)
+    if super_admin is not None and uid_str == str(super_admin):
+        return True
+    return any(str(a) == uid_str for a in (cfg.admin_users or []))
 
 
 ADMIN = Permission(_is_admin, label="ADMIN")
@@ -158,8 +168,9 @@ def _to_id_str(ids) -> list[str]:
 def USER(user_ids: int | str | list[int | str]) -> Permission:
     """指定用户可用"""
     ids = _to_id_str(user_ids)
+    id_set = frozenset(ids)
     return Permission(
-        lambda bot, event, ctx: str(ctx.user_id) in ids,
+        lambda bot, event, ctx: str(ctx.user_id) in id_set,
         label=f"USER({', '.join(ids)})",
     )
 
@@ -170,8 +181,9 @@ def GROUP_MEMBER(group_ids: int | str | list[int | str]) -> Permission:
     参数为群号列表；私聊消息一律不匹配。
     """
     ids = _to_id_str(group_ids)
+    id_set = frozenset(ids)
     return Permission(
-        lambda bot, event, ctx: ctx.message_type == "group" and str(ctx.group_id) in ids,
+        lambda bot, event, ctx: ctx.message_type == "group" and str(ctx.group_id) in id_set,
         label=f"GROUP_MEMBER({', '.join(ids)})",
     )
 

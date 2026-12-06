@@ -38,9 +38,14 @@
 的函数拒绝收集并告警；插件方法请用 `tool_registry.register(handler=self.method)`。
 """
 
-import threading
+import contextvars
+import inspect
+import logging
+import types
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Union, get_args, get_origin, get_type_hints
+
+logger = logging.getLogger("qingci-bot.sdk.llm_tool")
 
 
 @dataclass
@@ -53,10 +58,83 @@ class LlmToolSpec:
     parameters: dict = field(default_factory=lambda: {"type": "object", "properties": {}})
 
 
-# 模块级工具收集栈：插件加载时压栈，收集到的工具关联到当前插件。
-# 用栈保证嵌套加载时内层 end 不会丢弃外层已收集的工具。
-_collector_stack: list[list[LlmToolSpec]] = []
-_tool_lock = threading.Lock()
+def _annotation_to_json_schema(ann: Any) -> dict[str, Any]:
+    """将常见 Python 类型注解转为标准 JSON Schema（零第三方依赖）"""
+    if ann is inspect.Parameter.empty or ann is Any:
+        return {"type": "string"}
+    if ann is bool:
+        return {"type": "boolean"}
+    if ann is int:
+        return {"type": "integer"}
+    if ann is float:
+        return {"type": "number"}
+    if ann is str:
+        return {"type": "string"}
+    if ann in (list, tuple, set):
+        return {"type": "array"}
+    if ann is dict:
+        return {"type": "object"}
+
+    origin = get_origin(ann)
+    args = get_args(ann)
+
+    # Optional[T] / T | None：解包出非 None 分支
+    if origin in (Union, types.UnionType):
+        non_none = [a for a in args if a is not type(None)]
+        if len(non_none) == 1:
+            return _annotation_to_json_schema(non_none[0])
+        return {"type": "string"}
+
+    if origin in (list, tuple, set):
+        schema: dict[str, Any] = {"type": "array"}
+        if args and args[0] is not Ellipsis:
+            schema["items"] = _annotation_to_json_schema(args[0])
+        return schema
+
+    if origin is dict:
+        return {"type": "object"}
+
+    return {"type": "string"}
+
+
+def _infer_parameters_schema(func: Any) -> dict[str, Any]:
+    """从函数签名与类型注解自动推断 JSON Schema（缺省 parameters 时使用）"""
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return {"type": "object", "properties": {}}
+
+    try:
+        hints = get_type_hints(func)
+    except Exception:
+        hints = {}
+
+    properties: dict[str, Any] = {}
+    required: list[str] = []
+    for pname, param in sig.parameters.items():
+        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+            continue
+        ann = hints.get(pname, param.annotation)
+        prop = _annotation_to_json_schema(ann)
+        if param.default is not inspect.Parameter.empty:
+            if isinstance(param.default, (str, int, float, bool)) or param.default is None:
+                prop["default"] = param.default
+        else:
+            required.append(pname)
+        properties[pname] = prop
+
+    schema: dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = required
+    return schema
+
+
+# 模块级工具收集栈：使用 ContextVar 存不可变栈元组，同时隔离多线程与并发 asyncio 协程，
+# 并支持嵌套加载（内层 end 不会丢弃外层已收集的工具）。
+_collector_stack: contextvars.ContextVar[tuple[list[LlmToolSpec], ...]] = contextvars.ContextVar(
+    "qingci_llm_tool_collector_stack",
+    default=(),
+)
 
 
 def llm_tool(
@@ -68,8 +146,8 @@ def llm_tool(
 
     Args:
         name: 工具名（默认取函数名）
-        description: 工具描述（供模型判断何时调用）
-        parameters: 标准 JSON Schema 参数定义（缺省时为空对象）
+        description: 工具描述（供模型判断何时调用，默认取函数 docstring）
+        parameters: 标准 JSON Schema 参数定义（缺省时自动从函数签名与类型注解推断）
     """
 
     def decorator(func):
@@ -77,22 +155,21 @@ def llm_tool(
         # 模块层类内定义的方法（qualname 形如 "Class.method"）宿主按零参调用会缺
         # self，拒绝收集避免运行时 TypeError；嵌套/局部函数（含 "<locals>"）放行。
         if "." in qualname and "<locals>" not in qualname:
-            import logging
-
-            logging.getLogger("qingci-plugin-sdk.llm_tool").warning(
-                f"@llm_tool 仅用于模块级自由函数，已忽略类方法 {qualname}；"
-                "插件方法请用 tool_registry.register(handler=self.method)"
+            logger.warning(
+                "@llm_tool 仅用于模块级自由函数，已忽略类方法 %s；"
+                "插件方法请用 tool_registry.register(handler=self.method)",
+                qualname,
             )
             return func
         spec = LlmToolSpec(
             name=name or func.__name__,
             handler=func,
             description=description or (func.__doc__ or "").strip(),
-            parameters=parameters or {"type": "object", "properties": {}},
+            parameters=parameters if parameters is not None else _infer_parameters_schema(func),
         )
-        with _tool_lock:
-            if _collector_stack:
-                _collector_stack[-1].append(spec)
+        stack = _collector_stack.get()
+        if stack:
+            stack[-1].append(spec)
         return func
 
     return decorator
@@ -101,13 +178,12 @@ def llm_tool(
 def begin_tool_collection() -> list[LlmToolSpec]:
     """开始收集模块级 LLM 工具，返回本次收集列表（可嵌套）"""
     collector: list[LlmToolSpec] = []
-    with _tool_lock:
-        _collector_stack.append(collector)
+    _collector_stack.set((*_collector_stack.get(), collector))
     return collector
 
 
 def end_tool_collection():
     """结束最近一次收集（仅弹出栈顶，不影响外层收集器）"""
-    with _tool_lock:
-        if _collector_stack:
-            _collector_stack.pop()
+    stack = _collector_stack.get()
+    if stack:
+        _collector_stack.set(stack[:-1])

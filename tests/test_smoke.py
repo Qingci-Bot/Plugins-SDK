@@ -281,9 +281,9 @@ def test_llm_tool_rejects_class_methods():
     tool.__qualname__ = "SomeClass.tool"  # 模块层类方法形态（非局部函数）
     decorated = llm_tool_module.llm_tool(name="should_not_collect")(tool)
 
-    llm_tool_module.begin_tool_collection()
+    collected = llm_tool_module.begin_tool_collection()
     try:
-        specs = [s for s in llm_tool_module._collector_stack[-1] if s.name == "should_not_collect"]
+        specs = [s for s in collected if s.name == "should_not_collect"]
         assert specs == []
     finally:
         llm_tool_module.end_tool_collection()

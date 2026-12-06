@@ -56,17 +56,16 @@ class RateLimiter:
             count = record[1]
             last_ts = record[2]
 
-        # 触顶且为「新键」时才淘汰最久未活动者。已有键的重复调用（含被限流
-        # 拒绝的调用）不得驱逐他人，否则单个高频用户反复 check 即可逐条清空
-        # 整张表，限流失效。
-        if record is None and self.max_entries > 0 and len(self._data) >= self.max_entries:
-            self._evict_oldest()
-
         if count >= self.daily_limit:
             return False, f"今日调用次数已达上限（{self.daily_limit} 次），请明天再试。"
 
         if self.cooldown_seconds > 0 and last_ts and now - last_ts < self.cooldown_seconds:
             return False, f"发送太快啦，请 {self.cooldown_seconds} 秒后再试。"
+
+        # 确认放行、准备写入新键时再淘汰最久未活动者：被限流拒绝（或 daily_limit<=0）
+        # 的新键不会写入表，因此绝不驱逐已有用户的限流记录。
+        if record is None and self.max_entries > 0 and len(self._data) >= self.max_entries:
+            self._evict_oldest()
 
         self._data[key] = (today, count + 1, now)
         # 刷新活动顺序：最近成功调用者移到尾部，头部即最久未活动者（O(1)）
